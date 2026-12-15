@@ -42,8 +42,8 @@ public sealed class GeminiChatService(HttpClient http, KnowledgeBase knowledge, 
             ["contents"] = contents,
             ["generationConfig"] = new JsonObject
             {
-                ["temperature"] = 0.3,
-                ["maxOutputTokens"] = 500
+                ["temperature"] = 0.8,
+                ["maxOutputTokens"] = 600
             }
         };
 
