@@ -43,14 +43,32 @@ public sealed class GeminiChatService(HttpClient http, KnowledgeBase knowledge, 
             ["generationConfig"] = new JsonObject
             {
                 ["temperature"] = 0.8,
-                ["maxOutputTokens"] = 600
+                ["maxOutputTokens"] = 1024
             }
         };
 
+        // Gemini occasionally returns a cut-off or split answer, so retry once if it looks incomplete.
+        for (var attempt = 1; ; attempt++)
+        {
+            var (text, finishReason) = await CallGeminiAsync(body, ct);
+            var looksComplete = text.Length >= 40 && finishReason is null or "STOP";
+            if (looksComplete || attempt == 2)
+            {
+                return string.IsNullOrWhiteSpace(text)
+                    ? "Sorry, I couldn't answer that. Please try asking in a different way."
+                    : text;
+            }
+            logger.LogWarning("Short or incomplete Gemini reply ({Length} chars, finishReason {Reason}); retrying.",
+                text.Length, finishReason);
+        }
+    }
+
+    private async Task<(string Text, string? FinishReason)> CallGeminiAsync(JsonObject body, CancellationToken ct)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Post,
             $"https://generativelanguage.googleapis.com/v1beta/models/{_model}:generateContent")
         {
-            Content = JsonContent.Create(body)
+            Content = JsonContent.Create(body.DeepClone())
         };
         request.Headers.Add("x-goog-api-key", _apiKey);
 
@@ -67,10 +85,14 @@ public sealed class GeminiChatService(HttpClient http, KnowledgeBase knowledge, 
         }
 
         var json = await response.Content.ReadFromJsonAsync<JsonNode>(cancellationToken: ct);
-        var text = json?["candidates"]?[0]?["content"]?["parts"]?[0]?["text"]?.GetValue<string>();
+        var candidate = json?["candidates"]?[0];
 
-        return string.IsNullOrWhiteSpace(text)
-            ? "Sorry, I couldn't answer that. Please try asking in a different way."
-            : text.Trim();
+        // The answer can be split across several parts; join every text part (skip "thought" parts).
+        var parts = candidate?["content"]?["parts"]?.AsArray() ?? new JsonArray();
+        var text = string.Concat(parts
+            .Where(p => p?["thought"]?.GetValue<bool>() != true)
+            .Select(p => p?["text"]?.GetValue<string>() ?? ""));
+
+        return (text.Trim(), candidate?["finishReason"]?.GetValue<string>());
     }
 }
